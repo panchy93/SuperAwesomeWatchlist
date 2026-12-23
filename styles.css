@@ -350,6 +350,10 @@ a.sb.c-stremio:hover{background:var(--c);color:var(--bg)}
 .svc-rest summary{cursor:pointer;font-weight:600;font-size:14px;color:var(--muted)}
 .svc-rest summary:hover{color:var(--fg)}
 #pfSvc > .hint:last-child{margin-top:12px}
+.nv-row{margin-top:12px}
+.nv-gap{margin-top:12px}
+.nv-c .svc-ini svg{width:14px;height:14px}
+#pfNuvio .err{margin:12px 0 0}
 .specialbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .specialbar .seeds{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
 .specialbar .seeds b{color:var(--fg);font-weight:600}

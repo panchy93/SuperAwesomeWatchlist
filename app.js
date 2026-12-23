@@ -227,7 +227,7 @@ LS.set('user', state.user);
 function saveUi() { LS.set('ui', state.ui); LS.set('filters', state.f); }
 function saveSettings() { LS.set('settings', state.settings); }
 var saveCachesSoon = debounce(function () { LS.set('details', state.details); LS.set('omdb', state.omdb); }, 1500);
-function touchUser() { state.user.updatedAt = now(); LS.set('user', state.user); if (cloudIn()) { cloudPushSoon(); if (CLOUD.shared.size) pushSharedSoon(); } }
+function touchUser() { state.user.updatedAt = now(); LS.set('user', state.user); if (cloudIn()) { cloudPushSoon(); if (CLOUD.shared.size) pushSharedSoon(); nuvioSoon(); } }
 
 /* ---------- list accessors ---------- */
 function visibleLists() { return state.user.lists.concat(CLOUD && CLOUD.shared ? sharedLists() : []).filter(function (l) { return !l.deletedAt; }); }
@@ -2899,7 +2899,7 @@ function renderProfile() {
   h += '<section class="pf-sec"><h3 class="fest-h">Watch buddies</h3>' + (allComps().length ? '<div class="fest-mine">' + allComps().map(function (c) {
     return '<button class="lpill" type="button" data-pf="buddy" data-v="' + esc(c.id) + '">' + DUO_ICON + esc(c.name) + ' <span class="n">' + nf.format(Object.keys(c.seen).length) + '</span></button>';
   }).join('') + '</div>' : '<p class="hint">Todavía no cargaste a nadie. Desde De a dos podés compartir tu gusto o sumar el de otra persona.</p>') + '</section>';
-  h += svcSectionHTML();
+  h += svcSectionHTML() + nuvioSectionHTML();
   if (CLOUD.admin && cloudIn()) {
     var inv = CLOUD.invites;
     h += '<section class="pf-sec"><h3 class="fest-h">Invitados</h3><p class="hint">Solo estos mails pueden entrar con Google. Les llegan configuradas tus claves de TMDB y OMDb, y los puntajes de OMDb se comparten entre todos.</p>' +
@@ -2956,6 +2956,9 @@ function toggleService(key) {
 function profileAct(act, v) {
   if (act === 'svc') { if (!chosenServices().some(function (x) { return x.key === v; })) state.svcRestOpen = true; toggleService(v); return; }
   if (act === 'svcrest') { state.svcRestOpen = !state.svcRestOpen; return; }
+  if (act === 'nvon') { nuvioActivate($('#pfNuvio [data-pf="nvon"]')); return; }
+  if (act === 'nvcopy') { nuvioCopy(); return; }
+  if (act === 'nvlist') { var nl = getList(v); if (nl && nuvioOn()) nuvioSetList(nl.id, !nuvioListOn(nl)); return; }
   if (act === 'reqok' || act === 'reqno') { accessDecide(v, act === 'reqok'); return; }
   if (act === 'duo') { openDuo(); return; }
   if (act === 'settings') { fillSettingsForm(); openDialog($('#dlgSettings')); return; }
@@ -3540,7 +3543,7 @@ async function loadCloudApi() {
       set: function (p, data, merge) { return F.setDoc(ref(p), obj(data), merge ? { merge: true } : {}); },
       update: function (p, pairs) { var args = [ref(p)]; pairs.forEach(function (x) { args.push(new F.FieldPath(...x[0]), val(x[1])); }); return F.updateDoc.apply(null, args); },
       del: function (p) { return F.deleteDoc(ref(p)); },
-      watch: function (p, cb, err) { return F.onSnapshot(ref(p), function (s) { cb(s.exists() ? s.data() : null); }, err); },
+      watch: function (p, cb, err) { return F.onSnapshot(ref(p), function (s) { cb(s.exists() ? s.data() : null, s.metadata.fromCache); }, err); },
       watchWhere: function (c, field, op, v, cb, err) { return F.onSnapshot(F.query(F.collection(db, c), F.where(field, op, v)), function (qs) { cb(docs(qs)); }, err); },
       tx: function (p, fn) { return F.runTransaction(db, async function (t) { var s = await t.get(ref(p)); var next = fn(s.exists() ? s.data() : null); if (next) t.set(ref(p), next); return next; }); },
       union: function (v) { return { __op: 'union', v: v }; },
@@ -3572,7 +3575,7 @@ async function cloudSignOut() {
 }
 function cloudStopWatches() { CLOUD.unsubs.forEach(function (u) { try { u(); } catch (e) {} }); CLOUD.unsubs = []; }
 async function onCloudUser(u) {
-  cloudStopWatches();
+  cloudStopWatches(); nuvioReset();
   CLOUD.user = u; CLOUD.modelKey = ''; CLOUD.tasteKey = '';
   if (!u) { CLOUD.status = 'out'; CLOUD.shared.clear(); CLOUD.buddies = []; CLOUD.buddyUids = []; CLOUD.invites = null; CLOUD.requests = null; CLOUD.requested = false; renderReqBadge(); renderCloudUI(); renderDuoBtn(); refresh(true); return; }
   LS.set('cloudOn', true);
@@ -3589,7 +3592,7 @@ async function onCloudUser(u) {
   await cloudApplyKeys(keys);
   await cloudSyncModel();
   CLOUD.api.set('users/' + u.uid, { name: myDisplayName(), photo: u.photo || '', at: Date.now() }, true).catch(function () {});
-  cloudWatch();
+  cloudWatch(); nuvioStart();
   if (CLOUD.admin) cloudLoadInvites();
   renderCloudUI(); refresh(true);
   if (CLOUD.pendingBuddy || LS.get('pendingBuddy', null)) buddyOpenPending();
@@ -3618,7 +3621,7 @@ async function cloudSyncModel() {
     if (remote && contentKey(remote) === contentKey(merged)) return null;
     return { json: JSON.stringify(merged), at: Date.now() };
   });
-  if (merged && contentKey(merged) !== contentKey(state.user)) { state.user = merged; LS.set('user', state.user); refresh(true); }
+  if (merged && contentKey(merged) !== contentKey(state.user)) { state.user = merged; LS.set('user', state.user); refresh(true); nuvioSoon(); }
   CLOUD.modelKey = contentKey(state.user);
   await cloudPushTaste();
 }
@@ -3626,7 +3629,7 @@ function onCloudModel(d) {
   if (!d || typeof d.json !== 'string') return;
   var remote; try { remote = normUser(JSON.parse(d.json)); } catch (e) { return; }
   var merged = mergeUsers(state.user, remote), key = contentKey(merged);
-  if (key !== contentKey(state.user)) { state.user = merged; LS.set('user', state.user); refreshSoon(); }
+  if (key !== contentKey(state.user)) { state.user = merged; LS.set('user', state.user); refreshSoon(); nuvioSoon(); }
   if (key !== contentKey(remote)) cloudPushSoon();
 }
 /* lo que ven tus watch buddies: vistas, estrellas y lo mínimo de cada título */
@@ -3833,6 +3836,7 @@ function onSharedLists(docs) {
   Array.from(CLOUD.shared.keys()).forEach(function (id) { if (!seen.has(id)) CLOUD.shared.delete(id); });
   pushShared();
   refreshSoon();
+  NV.sharedReady = true; nuvioSoon();
 }
 function sharedLists() { return Array.from(CLOUD.shared.values()); }
 var pushSharedSoon = debounce(function () { pushShared(); }, 700);
@@ -3865,6 +3869,7 @@ async function shareList(l, uids) {
   var doc = { name: l.name, nameAt: t, createdAt: t, deletedAt: 0, owner: me, members: [me].concat(uids), memberNames: names, adds: l.adds, rms: l.rms, seeds: l.seeds || {}, nos: l.nos || {}, tags: l.tags || {}, items: items };
   await CLOUD.api.set('lists/' + id, JSON.parse(JSON.stringify(doc)));
   var sl = normShared(id, doc); sl._synced = cloneShared(sl); CLOUD.shared.set(id, sl);
+  if (nuvioOn() && nuvioListOn(l) !== nuvioListOn(sl)) nuvioSetList(id, nuvioListOn(l));
   if (l.id !== 'watchlist' && !l.shared) deleteList(l);
   state.ui.list = id; state.listEdit = null; refresh();
   toast('Listo, «' + l.name + '» ahora es compartida.');
@@ -3920,6 +3925,193 @@ function omdbToCloud(imdb, r) {
   if (!cloudIn() || !r) return;
   var o = {}; ['imdb', 'votes', 'rt', 'mc'].forEach(function (k) { if (r[k] != null) o[k] = r[k]; }); if (r.none) o.none = true;
   CLOUD.api.set('omdb/' + imdb, { r: o, at: Date.now() }).catch(function () {});
+}
+
+/* ---------- Nuvio: tus listas como filas en la tele ----------
+   La app publica en Firestore (addonFeeds/{feedId}) una copia mínima de las listas elegidas: el nombre
+   y los títulos, nada más. El Worker de tools/nuvio-worker.js la lee con ese código y la traduce para
+   Nuvio. El código y qué listas van a la tele se guardan en users/{uid}/private/nuvio, así los
+   comparten tus dispositivos; aparte del modelo, para que no salgan en «Exportar listas».
+   Solo se publica con la app abierta y nunca a medias: si falta algún dato, queda lo último publicado. */
+var NUVIO_URL = 'https://watchlisto-addon.pfiguerero.workers.dev';
+var NUVIO_MAX = { lists: 40, items: 300, bytes: 900 * 1024 };
+var NUVIO_WAIT = 5000, NUVIO_RETRY = 60000;
+/* IDs de IMDb ya conocidos (no cambian), para no volver a pedírselos a TMDB */
+var nuvioIds = (function () { var o = LS.get('nuvioIds', {}), out = {}; Object.keys(o || {}).forEach(function (k) { if (validKey(k) && /^tt\d{5,10}$/.test(o[k])) out[k] = o[k]; }); return out; })();
+function nuvioBlank() { return { loaded: false, sharedReady: false, cfg: { feedId: '', lists: {} }, remote: undefined, feedUnsub: null, timer: 0, busy: false, again: false, err: '', missing: 0 }; }
+var NV = nuvioBlank();
+function nuvioPath() { return 'users/' + cloudUid() + '/private/nuvio'; }
+function nuvioOn() { return cloudIn() && NV.loaded && !!NV.cfg.feedId; }
+function nuvioLink() { return NUVIO_URL + '/' + NV.cfg.feedId + '/manifest.json'; }
+/* van a la tele las tuyas; las que te compartieron, solo si las prendés */
+function nuvioListOn(l) { var v = NV.cfg.lists[l.id]; return typeof v === 'boolean' ? v : !l.shared || l.owner === cloudUid(); }
+function cleanNuvioCfg(d) {
+  var out = { feedId: '', lists: {} }; if (!d || typeof d !== 'object') return out;
+  if (typeof d.feedId === 'string' && /^[A-Za-z0-9]{32,64}$/.test(d.feedId)) out.feedId = d.feedId;
+  if (d.lists && typeof d.lists === 'object') Object.keys(d.lists).forEach(function (id) { if (/^[A-Za-z0-9_-]{1,40}$/.test(id) && typeof d.lists[id] === 'boolean') out.lists[id] = d.lists[id]; });
+  return out;
+}
+function nuvioReset() { clearTimeout(NV.timer); if (NV.feedUnsub) try { NV.feedUnsub(); } catch (e) {} NV = nuvioBlank(); }
+async function nuvioStart() {
+  var S = NV, path = nuvioPath();
+  try {
+    var d = await CLOUD.api.get(path);
+    if (S !== NV) return;
+    S.err = '';
+    nuvioUse(d);
+    CLOUD.unsubs.push(CLOUD.api.watch(path, function (x, cached) { if (S === NV && !(x === null && cached)) nuvioUse(x); }, function () {}));
+  } catch (e) {
+    if (S !== NV) return;
+    S.err = isDenied(e) ? (CLOUD.admin ? 'Firestore no deja usar esta función: falta publicar las reglas nuevas (Firestore → Reglas).' : 'Esta función todavía no está habilitada.') : 'No pude cargar la configuración de Nuvio. Reintento solo.';
+    if (!isDenied(e)) S.timer = setTimeout(function () { if (S === NV) nuvioStart(); }, NUVIO_RETRY);
+    nuvioRender();
+  }
+}
+/* toma la configuración (de este dispositivo o de otro) y empieza a seguir el feed que indica */
+function nuvioUse(d) {
+  var S = NV, prev = S.loaded ? S.cfg.feedId : null;
+  S.cfg = cleanNuvioCfg(d); S.loaded = true;
+  var id = S.cfg.feedId;
+  if (id !== prev) {
+    if (S.feedUnsub) { try { S.feedUnsub(); } catch (e) {} S.feedUnsub = null; }
+    S.remote = undefined; S.err = ''; S.missing = 0;
+    if (id) S.feedUnsub = CLOUD.api.watch('addonFeeds/' + id, function (x, cached) {
+      if (S !== NV || S.cfg.feedId !== id || (x === null && cached)) return;
+      var first = S.remote === undefined;
+      S.remote = x && typeof x.json === 'string' ? { json: x.json, at: +x.updatedAt || 0 } : null;
+      if (first) nuvioSoon(0); nuvioRender();
+    }, function () {});
+  }
+  nuvioSoon(); nuvioRender();
+}
+/* junta los cambios de unos segundos en una sola publicación */
+function nuvioSoon(ms) { if (!nuvioOn()) return; clearTimeout(NV.timer); NV.timer = setTimeout(nuvioRun, ms === undefined ? NUVIO_WAIT : ms); }
+async function nuvioRun() {
+  var S = NV; clearTimeout(S.timer); S.timer = 0;
+  /* falta que lleguen las listas compartidas o el feed: cuando llegan, se vuelve a intentar */
+  if (!nuvioOn() || !S.sharedReady || S.remote === undefined) return;
+  if (S.busy) { S.again = true; return; }
+  if (navigator.onLine === false) { S.err = 'Sin conexión. Se actualiza solo cuando vuelva.'; nuvioRender(); return; }
+  var id = S.cfg.feedId; S.busy = true;
+  try {
+    var b = await nuvioBuild();
+    if (S !== NV || S.cfg.feedId !== id) return;
+    S.missing = b.missing;
+    if (!S.remote || S.remote.json !== b.json) {
+      nuvioRender();
+      /* siempre update, nunca set: si el link se anuló desde otro dispositivo, no hay que revivirlo */
+      var at = Date.now();
+      await CLOUD.api.update('addonFeeds/' + id, [[['json'], b.json], [['updatedAt'], at]]);
+      if (S === NV && S.cfg.feedId === id) S.remote = { json: b.json, at: at };
+    }
+    S.err = '';
+  } catch (e) {
+    if (S !== NV || S.cfg.feedId !== id) return;
+    var gone = isDenied(e) || (e && e.code === 'not-found'), msg = gone ? 'El link de Nuvio ya no existe o Firestore no deja actualizarlo.' : e && (e.nuvio || e.fatal) ? e.message : 'No pude actualizar Nuvio. Reintento solo.';
+    if (e && e.code === 'nuvio-max' && S.err !== msg) toast(msg);
+    S.err = msg;
+    if (!gone && !(e && e.code === 'nuvio-max')) { clearTimeout(S.timer); S.timer = setTimeout(nuvioRun, NUVIO_RETRY); }
+  } finally {
+    S.busy = false;
+    if (S === NV) { if (S.again) { S.again = false; nuvioSoon(); } nuvioRender(); }
+  }
+}
+function nuvioError(code, msg) { var e = AppError(code, msg); e.nuvio = true; return e; }
+/* lo que se ve en cada lista: el contenido, menos lo que saca el rumbo y, en un festival, lo oculto.
+   Las vistas van igual, y los filtros de la pantalla no cuentan. */
+function nuvioKeys(l) {
+  var R = rumboOf(l), fest = isRadio(l);
+  return listKeys(l).filter(function (k) { return seedIn(l, k) || (!(fest && isHidden(k)) && !(R && rumboOut(R, resolveItem(k)))); });
+}
+async function nuvioImdb(keys) {
+  var need = keys.filter(function (k) { return !nuvioIds[k] && !hasDetails(k); });
+  if (need.length) await ensureDetails(need.map(function (k) { return { k: k, type: typeOfKey(k), id: parseInt(k.slice(2), 10) }; }));
+  var news = false;
+  keys.forEach(function (k) { if (!nuvioIds[k] && hasDetails(k) && state.details[k].imdb) { nuvioIds[k] = state.details[k].imdb; news = true; } });
+  if (news) LS.set('nuvioIds', nuvioIds);
+  /* sin respuesta de TMDB no se sabe si el título tiene ID: mejor esperar que sacarlo de la tele */
+  if (keys.some(function (k) { return !nuvioIds[k] && !hasDetails(k); })) throw nuvioError('nuvio-ids', 'TMDB no me dio todos los datos. Reintento solo.');
+}
+async function nuvioBuild() {
+  if (!CUR) await loadCuraduria();
+  var lists = visibleLists().filter(nuvioListOn);
+  if (!CUR && lists.some(rumboOf)) throw nuvioError('nuvio-cur', 'No pude cargar las etiquetas de los festivales. Reintento solo.');
+  if (lists.length > NUVIO_MAX.lists) throw nuvioError('nuvio-max', 'Prendiste ' + lists.length + ' listas para Nuvio y el máximo es ' + NUVIO_MAX.lists + '. Apagá alguna y se actualiza.');
+  var rows = lists.map(function (l) { return { l: l, keys: nuvioKeys(l) }; }), all = new Set();
+  rows.forEach(function (r) {
+    if (r.keys.length > NUVIO_MAX.items) throw nuvioError('nuvio-max', '«' + r.l.name + '» tiene ' + r.keys.length + ' títulos y para Nuvio el máximo es ' + NUVIO_MAX.items + '. Achicala o apagala y se actualiza.');
+    r.keys.forEach(function (k) { all.add(k); });
+  });
+  all = Array.from(all);
+  await nuvioImdb(all);
+  var json = JSON.stringify({ lists: rows.map(function (r) {
+    var seen = {}, items = [];
+    r.keys.forEach(function (k) {
+      var imdb = nuvioIds[k]; if (!imdb || seen[imdb]) return; seen[imdb] = 1;
+      var s = state.user.items[k] || (r.l.items && r.l.items[k]) || resolveItem(k), it = { imdb: imdb, type: s.type === 'tv' ? 'series' : 'movie', name: s.t };
+      if (s.y) it.year = s.y;
+      if (safePath(s.p)) it.poster = safePath(s.p);
+      items.push(it);
+    });
+    return { id: r.l.id, name: r.l.name, items: items };
+  }) });
+  if (new TextEncoder().encode(json).length > NUVIO_MAX.bytes) throw nuvioError('nuvio-max', 'Son demasiados títulos para Nuvio. Apagá alguna lista y se actualiza.');
+  return { json: json, missing: all.filter(function (k) { return !nuvioIds[k]; }).length };
+}
+async function nuvioActivate(btn) {
+  if (!cloudIn() || !NV.loaded || NV.busy) return;
+  if (!NV.sharedReady) { toast('Todavía estoy cargando tus listas. Probá en unos segundos.'); return; }
+  var S = NV, id = randomCode(40);
+  S.busy = true; S.err = ''; if (btn) { btn.disabled = true; btn.textContent = 'Preparando tus listas…'; }
+  try {
+    var cur = await CLOUD.api.get(nuvioPath());
+    if (S !== NV) return;
+    if (cleanNuvioCfg(cur).feedId) { nuvioUse(cur); return; }
+    var b = await nuvioBuild();
+    if (S !== NV) return;
+    await CLOUD.api.set('addonFeeds/' + id, { owner: cloudUid(), v: 1, updatedAt: Date.now(), json: b.json });
+    try { await CLOUD.api.set(nuvioPath(), { feedId: id }, true); }
+    catch (e) { CLOUD.api.del('addonFeeds/' + id).catch(function () {}); throw e; }
+    if (S !== NV) return;
+    nuvioUse({ feedId: id, lists: S.cfg.lists }); S.missing = b.missing;
+    toast('Listo. Copiá el link y agregalo en Nuvio.');
+  } catch (e) {
+    if (S === NV) { S.err = e && (e.nuvio || e.fatal) ? e.message : isDenied(e) ? 'Firestore no dejó crear el link. Revisá que estén publicadas las reglas nuevas.' : 'No pude activarlo. Probá de nuevo.'; toast(S.err); }
+  } finally { S.busy = false; if (S === NV) nuvioRender(); }
+}
+function nuvioSetList(id, on) {
+  var S = NV, l = {}; l[id] = on;
+  S.cfg.lists[id] = on;
+  CLOUD.api.set(nuvioPath(), { lists: l }, true).catch(function () { if (S === NV) { S.cfg.lists[id] = !on; nuvioRender(); toast('No pude guardar el cambio. Probá de nuevo.'); } });
+  nuvioSoon(); nuvioRender();
+}
+function nuvioAgo(at) {
+  var m = Math.round((Date.now() - at) / 60000);
+  if (m < 1) return 'recién'; if (m < 60) return 'hace ' + m + ' min';
+  var h = Math.round(m / 60); if (h < 24) return 'hace ' + h + ' h';
+  var d = Math.round(h / 24); return 'hace ' + d + (d === 1 ? ' día' : ' días');
+}
+function nuvioSectionHTML() {
+  if (!cloudIn()) return '';
+  var open = '<section class="pf-sec" id="pfNuvio"><h3 class="fest-h">Ver en Nuvio</h3>', err = NV.err ? '<p class="err">' + esc(NV.err) + '</p>' : '';
+  if (!NV.loaded) return open + (err || '<p class="hint">Cargando…</p>') + '</section>';
+  if (!nuvioOn()) return open + '<p class="hint">Tus listas y festivales aparecen como filas en Nuvio, en la tele. Se instala una sola vez, y lo que cambies acá llega solo.</p>' +
+    '<div class="nv-row"><button class="btn btn-accent" type="button" data-pf="nvon">Activar</button></div>' + err + '</section>';
+  var st = NV.busy || NV.timer ? 'Actualizando…' : NV.remote && NV.remote.at ? 'Actualizado ' + nuvioAgo(NV.remote.at) + '.' : '';
+  return open + '<p class="hint">Copiá este link y agregalo en Nuvio como addon, una sola vez. Quien lo tenga ve los nombres de tus listas y sus títulos, así que no lo compartas.</p>' +
+    '<div class="duo-new"><label class="sr" for="nvLink">Link para Nuvio</label><input class="inp" id="nvLink" readonly value="' + esc(nuvioLink()) + '"><button class="btn btn-accent" type="button" data-pf="nvcopy">Copiar</button></div>' +
+    '<p class="hint nv-gap">Tocá las listas que querés ver en la tele:</p>' +
+    '<div class="svc-pick">' + visibleLists().map(function (l) {
+      var on = nuvioListOn(l);
+      return '<button class="svc-c nv-c" type="button" data-pf="nvlist" data-v="' + esc(l.id) + '" aria-pressed="' + on + '"><span class="svc-ini c-stremio" aria-hidden="true">' + (on ? ICON.check : ICON.plus) + '</span><span>' + esc(l.name) + (l.shared ? ' <small>compartida</small>' : '') + '</span></button>';
+    }).join('') + '</div>' + (err || (st ? '<p class="hint nv-gap">' + st + '</p>' : '')) +
+    (NV.missing ? '<p class="hint">' + (NV.missing === 1 ? '1 título sin ID de IMDb no se muestra.' : nf.format(NV.missing) + ' títulos sin ID de IMDb no se muestran.') + '</p>' : '') +
+    '<p class="hint nv-gap">Los cambios en una lista llegan en unos minutos. Para ver una lista nueva, cerrá Nuvio y volvé a abrirlo; si no aparece, en la tele entrá a Addons y tocá «Actualizar addons».</p></section>';
+}
+function nuvioRender() { var sec = $('#pfNuvio'); if (sec && state.ui.view === 'profile') sec.outerHTML = nuvioSectionHTML(); }
+async function nuvioCopy() {
+  try { await navigator.clipboard.writeText(nuvioLink()); toast('Link copiado. Pegalo en los addons de Nuvio.'); }
+  catch (e) { var i = $('#nvLink'); if (i) { i.focus(); i.select(); } toast('Copiá el link del recuadro.'); }
 }
 
 /* --- interfaz: estado de la cuenta en Perfil y en la bienvenida --- */
@@ -4537,6 +4729,9 @@ function bind() {
     if (e.key === 'Escape') { closeMenu(); closeRail(); }
     if (e.key === '/' && !/input|textarea|select/i.test(document.activeElement.tagName) && !document.querySelector('dialog[open]')) { e.preventDefault(); $('#q').focus(); }
   });
+  /* Nuvio: si dejás la app antes de que salga un cambio, se publica en el momento; al volver, se revisa */
+  document.addEventListener('visibilitychange', function () { if (document.hidden) { if (NV.timer && nuvioOn()) nuvioRun(); } else nuvioSoon(1000); });
+  window.addEventListener('online', function () { nuvioSoon(1000); });
   window.addEventListener('storage', function (e) {
     if (e.key === LS.p + 'user' && e.newValue) { try { state.user = mergeUsers(state.user, normUser(JSON.parse(e.newValue))); refresh(true); } catch (x) {} }
   });
@@ -4572,6 +4767,6 @@ function boot() {
   start();
 }
 
-if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') window.__cartelera = { state: state, refresh: refresh, scoreFor: scoreFor, recommend: recommend, curFind: curFind, cur: function () { return CUR; }, openFest: openFest, openGuide: openGuide, rumboOf: rumboOf, rumboOut: rumboOut, itemLabels: itemLabels, openDuo: openDuo, packTaste: packTaste, unpackTaste: unpackTaste, comps: function () { return COMP; }, cloud: function () { return CLOUD; }, cloudSyncModel: cloudSyncModel, allComps: allComps, seenNow: seenNow, guide: function () { return state.guide; }, tasteProfile: tasteProfile, tasteSeeds: tasteSeeds, openReco: openReco, openPerson: openPerson, allSig: allSig, mergeUsers: mergeUsers, normUser: normUser, contentKey: contentKey, listKeys: listKeys, services: function () { return { list: SERVICES, stremio: STREMIO_ON, sig: SVC_SIG }; }, st: function () { return ST; }, isHidden: isHidden, hiddenKeys: hiddenKeys, serviceCatalog: serviceCatalog, summarizeStreams: summarizeStreams, createRadio: createRadio, seedKeys: seedKeys, ext: function () { return EXT; }, jw: function () { return JW; }, wd: function () { return WD; }, scoresOf: scoresOf };
+if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') window.__cartelera = { state: state, refresh: refresh, scoreFor: scoreFor, recommend: recommend, curFind: curFind, cur: function () { return CUR; }, openFest: openFest, openGuide: openGuide, rumboOf: rumboOf, rumboOut: rumboOut, itemLabels: itemLabels, openDuo: openDuo, packTaste: packTaste, unpackTaste: unpackTaste, comps: function () { return COMP; }, cloud: function () { return CLOUD; }, cloudSyncModel: cloudSyncModel, allComps: allComps, seenNow: seenNow, guide: function () { return state.guide; }, tasteProfile: tasteProfile, tasteSeeds: tasteSeeds, openReco: openReco, openPerson: openPerson, allSig: allSig, mergeUsers: mergeUsers, normUser: normUser, contentKey: contentKey, listKeys: listKeys, services: function () { return { list: SERVICES, stremio: STREMIO_ON, sig: SVC_SIG }; }, st: function () { return ST; }, isHidden: isHidden, hiddenKeys: hiddenKeys, serviceCatalog: serviceCatalog, summarizeStreams: summarizeStreams, createRadio: createRadio, seedKeys: seedKeys, ext: function () { return EXT; }, jw: function () { return JW; }, wd: function () { return WD; }, scoresOf: scoresOf, nuvio: function () { return NV; }, nuvioKeys: nuvioKeys, nuvioBuild: nuvioBuild, nuvioMax: NUVIO_MAX, shareList: shareList };
 boot();
 })();

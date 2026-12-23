@@ -53,6 +53,26 @@ service cloud.firestore {
           || me() in get(/databases/$(database)/documents/users/$(uid)).data.get('buddies', []));
         allow write: if invited() && uid == me();
       }
+      // Tu link de Nuvio y que listas van a la tele: solo vos.
+      match /private/nuvio {
+        allow read, write: if invited() && uid == me();
+      }
+    }
+
+    // Copia minima de las listas que elegiste ver en Nuvio (nombres y titulos, nada mas).
+    // La lee el Worker sin sesion: el codigo del documento es la llave, asi que se puede leer
+    // un feed si se conoce su codigo, pero nunca listarlos. Solo su dueno lo crea, cambia o borra.
+    match /addonFeeds/{feedId} {
+      function okFeed() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['owner', 'v', 'updatedAt', 'json']) && d.keys().hasAll(['owner', 'v', 'updatedAt', 'json'])
+          && d.owner == me() && d.v == 1 && d.updatedAt is number && d.json is string && d.json.size() <= 921600;
+      }
+      allow get: if true;
+      allow list: if false;
+      allow create: if invited() && feedId.matches('[A-Za-z0-9]{32,64}') && okFeed();
+      allow update: if invited() && resource.data.owner == me() && okFeed();
+      allow delete: if invited() && resource.data.owner == me();
     }
 
     // Invitaciones para ser watch buddies (link con codigo).
