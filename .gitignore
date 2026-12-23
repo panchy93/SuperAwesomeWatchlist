@@ -1,3 +1,4 @@
 node_modules/
 *.log
 tests/salida/
+tests/firestore.rules
