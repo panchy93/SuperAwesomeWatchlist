@@ -6,6 +6,7 @@ Catálogo personal de tus servicios de streaming en Argentina (Netflix, Prime Vi
 
 - El repositorio no contiene ninguna clave. Las claves de TMDB y OMDb se guardan en el navegador de cada dispositivo; con cuenta, el administrador las publica en Firestore y solo las leen los invitados.
 - La página tiene una política de seguridad de contenido estricta: no ejecuta scripts de terceros ni código embebido, y solo se conecta con TMDB, OMDb, Firebase, Torrentio, Wikidata y el Worker propio que consulta JustWatch. El único contenido externo embebido es el reproductor de tráileres de YouTube (dominio sin cookies, en un marco aislado).
+- El link de Nuvio es de solo lectura y se guarda en tus datos privados: no sale en «Exportar listas».
 - Las listas se sincronizan con la cuenta de Google (Firestore). La sincronización vieja por GitHub (Gist) y el código QR para vincular dispositivos se sacaron: al abrir la app, el token de GitHub que hubiera quedado guardado se borra del dispositivo.
 
 Este producto usa la API de TMDB pero no está avalado ni certificado por TMDB. Disponibilidad en streaming provista por JustWatch a través de TMDB.
@@ -75,6 +76,24 @@ En **Perfil → Tus servicios** se prenden los que tenés, de la lista de servic
 ## Stremio (vía Torrentio)
 
 Con Stremio prendido en Tus servicios, cada título que aparece en pantalla se consulta en Torrentio, el addon de Stremio. Si tiene fuentes, la tarjeta muestra **Stremio** con la mejor calidad (y **LAT** si hay audio latino) y la ficha detalla calidad, HDR o Dolby Vision, audio latino, castellano o multiaudio, y botones para abrir en Stremio. Si no hay nada, no se muestra. Las consultas van de a dos, solo para lo visible, y quedan guardadas unos días en el dispositivo. Torrentio ve qué títulos consultás y desde qué IP; se apaga con el mismo botón.
+
+## Ver en Nuvio
+
+En **Perfil → Ver en Nuvio** (con la sesión iniciada) tus listas y festivales se vuelven filas en Nuvio, en la tele. Se activa, se copia el link y se agrega una sola vez en los addons de Nuvio; después, lo que cambia en la app llega solo. Se elige lista por lista: las tuyas arrancan prendidas y las que te compartieron, apagadas. Una lista con pelis y series aparece como dos filas, porque Nuvio no las mezcla.
+
+Cómo funciona: la app publica en Firestore (`addonFeeds/{código}`) una copia mínima de las listas elegidas, y un Worker de Cloudflare (`tools/nuvio-worker.js`) la traduce al formato de addon de Stremio, que es el que usa Nuvio. El addon entrega solo catálogos: lo que reproduce lo ponen los otros addons.
+
+- **Qué se ve:** lo mismo que en la lista, con lo último que sumaste primero (en un festival, primero las base). Las vistas van igual; lo oculto y lo que saca el rumbo de un festival, no. Un título sin ID de IMDb no se puede mostrar, y la sección avisa cuántos son.
+- **Cuánto tarda:** un cambio en una lista, unos minutos (Nuvio vuelve a pedir las filas cada 15). Una lista nueva aparece al cerrar y volver a abrir Nuvio, o con Addons → Actualizar addons en la tele.
+- **Cuándo se publica:** solo con WatchListo abierta. Si alguien suma algo a una lista compartida, llega a la tele cuando abrís la app.
+- **Topes:** 40 listas, 300 títulos por lista y 900 KB en total. Si algo falla o se pasa, en la tele queda lo último publicado.
+- **Seguridad:** quien tenga el link ve los nombres de tus listas y sus títulos; no ve tus vistas, estrellas, mail ni nada más. **Cambiar el link** anula el anterior en menos de un minuto, y **Desactivar** lo borra.
+
+Para instalar el Worker: Cloudflare → Workers & Pages → Create application → Start with Hello World, de nombre `watchlisto-addon`; después Edit code, pegar el archivo y publicar. En Settings → Observability hay que apagar Workers Logs, porque el código va en la dirección y quedaría registrado. Las reglas de `firestore.rules` tienen que estar publicadas. Su dirección va en `NUVIO_URL` (`app.js`).
+
+## Pruebas
+
+En `tests/` (Node 22): `npm install` y después `npm run worker` (el Worker en el runtime de Cloudflare), `npm run base` y `npm run app` (la app en Chrome, con Firebase y TMDB simulados) y `npm run reglas` (las reglas en el emulador de Firestore; pide Java 25). GitHub las corre todas en cada cambio.
 
 ## Calidad e idiomas por servicio (JustWatch)
 

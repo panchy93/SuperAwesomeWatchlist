@@ -121,3 +121,30 @@ test('quien no lo activa no nota nada; sin cuenta no aparece; sin las reglas nue
   db.deny.add('users/u1/private/nuvio'); const r = await device(br, site, { db }); await perfil(r.page);
   await until(async () => /todavía no está habilitada/.test(await r.page.textContent('#pfNuvio'))); assert.deepEqual(r.errors, []); await r.close();
 });
+test('criterio 7: cambiar el link pide confirmar, el viejo da 404 y el nuevo trae lo mismo', async () => {
+  const db = makeDb(), A = await addon(db), d = await device(br, site, { db, model: modelOf([{ id: 'l1', name: 'Una', items: F(10, 3) }, { id: 'l2', name: 'Dos', items: F(20, 3) }]) }), p = d.page;
+  const viejo = (await activar(d, db)).id; await p.click(chip('l2')); await until(() => db.feeds()[0].lists.length === 2); await quieto(d);
+  const e = await device(br, site, { db }); await perfil(e.page); await e.page.waitForSelector('#nvLink');
+  await p.click('#pfNuvio [data-pf="nvnew"]'); assert.match(await p.textContent('#pfNuvio'), /Tocá de nuevo para cambiarlo/); assert.equal(db.feeds()[0].id, viejo);
+  await p.click('#pfNuvio [data-pf="nvnew"]'); await until(async () => !(await p.inputValue('#nvLink')).includes(viejo)); await until(() => db.feeds().length === 1);
+  const nuevo = db.feeds()[0]; assert.notEqual(nuevo.id, viejo);
+  assert.equal((await A.get(`/${viejo}/manifest.json`)).status, 404); assert.equal((await A.get(`/${viejo}/catalog/movie/l1.json`)).status, 404);
+  assert.deepEqual((await A.get(`/${nuevo.id}/manifest.json`)).json.catalogs.map((c) => c.id), ['l1']);
+  await until(async () => (await e.page.inputValue('#nvLink')).includes(nuevo.id)); assert.equal(await e.page.getAttribute(chip('l2'), 'aria-pressed'), 'false');
+  await e.page.click(chip('l2')); await until(() => db.feeds()[0].lists.some((l) => l.id === 'l2')); assert.equal(db.feeds().length, 1);
+  await until(() => db.docs.get('users/u1/private/nuvio').old === ''); assert.deepEqual([...d.errors, ...e.errors], []); await d.close(); await e.close(); await A.dispose();
+});
+test('desactivar borra el feed, y al volver a activar recuerda qué listas iban', async () => {
+  const db = makeDb(), d = await device(br, site, { db, model: modelOf([{ id: 'l1', name: 'Una', items: F(10, 2) }, { id: 'l2', name: 'Dos', items: F(20, 2) }]) }), p = d.page;
+  const viejo = (await activar(d, db)).id; await p.click(chip('l2')); await until(() => db.feeds()[0].lists.length === 2); await quieto(d);
+  await p.click('#pfNuvio [data-pf="nvoff"]'); await p.click('#pfNuvio [data-pf="nvoff"]'); await p.waitForSelector('#pfNuvio [data-pf="nvon"]'); await until(() => db.feeds().length === 0);
+  const n = db.writes('addonFeeds/'); await verLista(p, 'l1'); await p.click('#grid .card[data-k="m:10"] [data-act="watch"]'); await new Promise((r) => setTimeout(r, 5500)); assert.equal(db.writes('addonFeeds/'), n);
+  const f = await activar(d, db); assert.notEqual(f.id, viejo); assert.deepEqual(f.lists.map((l) => l.id), ['watchlist', 'l1']); assert.deepEqual(d.errors, []); await d.close();
+});
+test('si no se puede borrar el link viejo, lo avisa y lo reintenta al volver a abrir', async () => {
+  const db = makeDb(), d = await device(br, site, { db, model: modelOf([{ id: 'l1', name: 'Una', items: F(10, 2) }]) }), p = d.page;
+  const viejo = (await activar(d, db)).id; await quieto(d); db.stuck = 'addonFeeds/' + viejo;
+  await p.click('#pfNuvio [data-pf="nvoff"]'); await p.click('#pfNuvio [data-pf="nvoff"]');
+  await until(async () => /El link anterior todavía funciona/.test(await p.textContent('#pfNuvio'))); assert.equal(db.docs.get('users/u1/private/nuvio').old, viejo);
+  db.stuck = null; await p.reload(); await until(() => db.feeds().length === 0); await until(() => db.docs.get('users/u1/private/nuvio').old === ''); assert.deepEqual(d.errors, []); await d.close();
+});

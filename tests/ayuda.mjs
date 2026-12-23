@@ -32,7 +32,8 @@ export function makeDb() {
     if (op !== 'get' && op !== 'where' && op !== 'list') db.log.push([op, p]);
     if (op === 'get') return { ok: copy(db.docs.get(p) ?? null) };
     if (op === 'set') { db.docs.set(p, merge(b && db.docs.has(p) ? db.docs.get(p) : {}, copy(a))); return { ok: null }; }
-    if (op === 'del') { db.docs.delete(p); return { ok: null }; }
+    /* como las reglas de verdad: borrar un feed que ya no está da permiso denegado */
+    if (op === 'del') { if (p.startsWith('addonFeeds/') && !db.docs.has(p)) return { error: 'permission-denied' }; if (db.stuck === p) return { error: 'unavailable' }; db.docs.delete(p); return { ok: null }; }
     if (op === 'update') {
       if (!db.docs.has(p)) return { error: 'not-found' };
       const d = db.docs.get(p);
